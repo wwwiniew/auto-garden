@@ -1,0 +1,23 @@
+{
+	"folders": [
+		{
+			"path": "/home/bwiniewicz/.openclaw"
+		},
+		{
+			"path": "/home/bwiniewicz/billclaw"
+		},
+		{
+			"path": "/home/bwiniewicz/git/auto-garden"
+		},
+		{
+			"path": "../backyard-birds"
+		},
+		{
+			"path": "../../utilities"
+		},
+		{
+			"path": "../backyard-herps"
+		}
+	],
+	"settings": {}
+}
