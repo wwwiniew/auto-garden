@@ -1,119 +1,109 @@
 # Auto-Garden
 
-ESP32-based garden automation. This repo starts with a **soil moisture POC**: one capacitive sensor, WiFi, and a built-in web page.
+ESP32 irrigation controller for **3 drip zones**. The board reads soil sensors, keeps time via NTP, opens 12 V solenoid valves, and serves a web UI. **No Raspberry Pi** — watering runs on the ESP32 even if a PC is off.
 
-Hardware plan and BOM live in the Obsidian vault: `billclaw/Agent-Projects/auto-garden.md`.
+Firmware: `firmware/poc-soil-monitor/` (PlatformIO, Arduino). Current version **2.6**.
 
-## POC firmware
+Full project note (how it works, BOM, plumbing): [docs/auto-garden.md](docs/auto-garden.md). Parts links: [docs/SOURCING.md](docs/SOURCING.md). Wiring: [docs/WIRING.md](docs/WIRING.md).
 
-Location: `firmware/poc-soil-monitor/`
+WiFi passwords and other secrets live in **gitignored** `include/config.h` (copy from `config.example.h`). They are not in this repo.
 
-- **3 zones** — sensors on GPIO **32 / 33 / 34**, valves on **26 / 27 / 14**
-- Web UI: all sensors, valve status, **toggle buttons** for testing
-- JSON: `GET /api/status`, `POST /api/valve` with `{"id":"a","toggle":true}`
-- mDNS: `http://auto-garden.local/`
+| Zone | Crop | Sensor GPIO | Valve GPIO (MOSFET) |
+|------|------|-------------|---------------------|
+| A | Peppers | 32 | 26 (ch 1) |
+| B | Tomatoes | 33 | 27 (ch 2) |
+| C | Beans | 34 | 14 (ch 3) |
+| — | Case fan (pump later) | — | 12 (ch 4) |
 
-### Wiring (v1.2 sensor → ESP32-D)
+mDNS: `http://auto-garden.local/`
+
+## How watering works
+
+Local time (US Eastern in `config.example.h`; change `TIMEZONE` for your locale):
+
+| Window | Hours | Behavior |
+|--------|-------|----------|
+| Morning | 8:00–10:59 | Scan every 30 min; water dry zones |
+| Evening | 7:00–9:59 | Same |
+| Lockout | 10:00 PM – 6:00 AM | No valve may open |
+
+- A zone is dry if moisture **&lt; 45%**.
+- Dry zones get a **5 min** pulse, **one at a time**, with a 2 s gap.
+- Auto-water will not open zone valves until you confirm the **manual main hose valve** for that morning or evening (`/api/main-valve/confirm` or the banner on the web UI).
+- Extra fail-safes: 20 min max per valve, wet-PCB raw **&gt; 2400** blocks that zone, one valve at a time.
+
+MOSFET ch 4 runs a case fan from ESP32 internal temp (on ≥ 55 °C, off ≤ 50 °C).
+
+## Wiring (v1.2 capacitive probe)
 
 | Sensor label | Wire color (typical) | ESP32-D |
 |--------------|----------------------|---------|
 | **VCC** / **+** | Red | **3V3** (3.3 V) |
 | **GND** / **-** | Black | **GND** |
-| **AOUT** / **S** / **AO** | Yellow | **GPIO 32** |
+| **AOUT** / **S** / **AO** | Yellow | GPIO **32 / 33 / 34** per zone |
 
-See [docs/WIRING.md](docs/WIRING.md) for photos, pin notes, and troubleshooting.
+See [docs/WIRING.md](docs/WIRING.md) for pin notes and troubleshooting.
 
-**Important:** Use **3.3 V**, not 5 V, on most DevKit boards when powering the sensor from the ESP32 pin. GPIO **32** is on **ADC1** (works while WiFi is on).
+**Important:** Use **3.3 V**, not 5 V. Use **ADC1** pins (32/33/34) so WiFi and analog reads work together. Keep the small PCB at the top of the probe above the soil and out of rain — v1.2 is not IP65.
 
-### Setup
+## Setup
 
 1. Install [PlatformIO](https://platformio.org/) (CLI or VS Code extension).
 
-2. Copy WiFi config:
+2. Copy WiFi config (this file is gitignored):
    ```bash
    cp firmware/poc-soil-monitor/include/config.example.h \
       firmware/poc-soil-monitor/include/config.h
    ```
-   Edit `config.h` with your SSID and password.
+   Edit `config.h` with your SSID and password. Change `OTA_PASSWORD` if you do not want the example default.
 
-3. Build and upload (USB to ESP32):
+3. First flash over USB:
    ```bash
    cd firmware/poc-soil-monitor
    pio run -t upload
    ```
 
-### Next USB flash (TODO)
-
-~~Enable OTA~~ **Done in v1.2** — future updates over WiFi:
-
-```bash
-cd firmware/poc-soil-monitor
-pio run -t upload -e esp32dev_ota
-```
-
-Password: `OTA_PASSWORD` in `config.h` (default `auto-garden`, matches `platformio.ini`).
-
-First flash after OTA was added still requires **USB** once; after that use `esp32dev_ota` only.
-
-**Calibration (2026-06-29, soaked after rain):**
-
-| Zone | CAL_DRY | CAL_WET | Soaked raw |
-|------|---------|---------|------------|
-| A Peppers | 2200 | 1405 | ~1405 |
-| B Tomatoes | 2200 | 1384 | ~1384 |
-| C Beans | 2200 | 1483 | ~1483 |
-
-Raw &gt; **2400** = wet PCB warning (not soil). Re-calibrate CAL_WET when soaked; CAL_DRY when beds are dry.
-
-
-4. Open serial monitor for the IP address:
+4. Later updates over WiFi:
    ```bash
-   pio device monitor
+   pio run -t upload -e esp32dev_ota
    ```
+   OTA auth in `platformio.ini` must match `OTA_PASSWORD` in `config.h`.
 
-5. In a browser: `http://<esp32-ip>/` or try `http://auto-garden.local/`
+5. Serial monitor (115200) prints the IP. Browser: `http://auto-garden.local/` or `http://<esp32-ip>/`.
 
 ### Calibration
 
-Per-zone values in `config.h`: `ZONE_A_CAL_DRY` / `ZONE_A_CAL_WET` (and B, C).
+Per-zone `ZONE_*_CAL_DRY` / `ZONE_*_CAL_WET` in `config.h`. Higher raw = drier.
 
-1. Open the web UI — note **raw** for each zone in air (dry) and wet soil.
-2. Set `CAL_DRY` to the dry reading (higher) and `CAL_WET` to the wet reading (lower).
-3. Re-flash. Unconnected zones will read ~0 raw until sensors are wired.
+1. Note **raw** in dry air and in soaked soil on the web UI.
+2. Set `CAL_DRY` (high) and `CAL_WET` (low), then re-flash.
+3. Raw **&gt; 2400** is treated as a wet PCB, not wet soil.
 
-### API (OpenClaw + UI)
+Example field values after a soak (v1.2 probes at 3.3 V):
 
-`GET /api/status` — full state for monitoring and web UI:
+| Zone | CAL_DRY | CAL_WET |
+|------|---------|---------|
+| A Peppers | 2200 | 1405 |
+| B Tomatoes | 2200 | 1384 |
+| C Beans | 2200 | 1483 |
 
-```json
-{
-  "device": "auto-garden",
-  "version": "1.1",
-  "updated": "2026-05-31T16:30:00Z",
-  "uptime_ms": 123456,
-  "healthy": true,
-  "wifi": { "connected": true, "hostname": "auto-garden", "ip": "192.168.68.50", "rssi": -55 },
-  "relays": { "valve_a": false, "valve_b": false, "valve_c": false },
-  "valve_active": null,
-  "sensors": {
-    "a": { "name": "Peppers", "moisture_percent": 42.5, "raw": 2100, "millivolts": 1850, "pin": 32 }
-  },
-  "zones": [ "... full per-zone detail ..." ]
-}
-```
+## HTTP API
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /api/health` | Quick `{ ok, device, updated }` |
+| `GET /api/status` | Full state (zones, auto-water, main valve, MCU temp) |
+| `GET /api/health` | `{ ok, device, updated }` |
 | `GET /api/readings` | Same payload as `/api/status` |
 | `POST /api/valve` | `{"id":"a","on":true}` or `{"id":"b","toggle":true}` |
+| `GET` / `POST /api/main-valve/confirm?period=morning` | Confirm hose is on for that window |
 
-OpenClaw: `node ~/.openclaw/workspace/scripts/auto-garden-remote-health.mjs` with `GARDEN_BASE_URL=http://auto-garden.local` in `~/.openclaw/.env`.
+Any HTTP client on the LAN can monitor or confirm; nothing in this repo calls a cloud API.
 
-**Main valve:** zone auto-water is blocked until you confirm the manual hose valve (`POST /api/main-valve/confirm`). OpenClaw prompts at 7:55 AM / 6:55 PM via `auto-garden-main-valve-prompt.mjs`.
+## Plumbing (hose phase)
 
-## Next steps (full garden)
+```
+Spigot → hose → [manual main valve] → 25 PSI regulator → 1/2" manifold
+         → 3× 12 V NC solenoids → 1/4" drip → beds
+```
 
-- Three zones (GPIO 32/33/34) + valves on GPIO 26/27/14
-- Standalone logic on ESP32; optional OpenClaw/MQTT from the Pi
-- Garden hose → regulator → solenoids (see vault docs)
+One zone open at a time (firmware + plumbing). Pump/tank later can reuse MOSFET ch 4.

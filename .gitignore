@@ -8,6 +8,9 @@
 # Local WiFi credentials (copy from config.example.h)
 firmware/poc-soil-monitor/include/config.h
 
+# Local Cursor/VS Code multi-root workspace (home paths)
+*.code-workspace
+
 # OS / editor
 .DS_Store
 *.swp
